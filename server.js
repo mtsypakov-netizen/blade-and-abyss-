@@ -12,11 +12,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   fs.readFile(path.join(__dirname, htmlFile), (err, data) => {
-    if (err) {
-      res.writeHead(500);
-      res.end('Error reading file');
-      return;
-    }
+    if (err) { res.writeHead(500); res.end('Error'); return; }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(data);
   });
@@ -24,6 +20,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocket.Server({ server });
 const players = new Map();
+const cloudAccounts = new Map(); // Облачная база аккаунтов (ключ: логин в нижнем регистре)
 let nextId = 1;
 
 function broadcast(obj) {
@@ -59,6 +56,23 @@ wss.on('connection', (ws) => {
           fromId: id, fromName: msg.fromName, targetId: msg.targetId,
           gold: msg.gold || 0, item: msg.item || null
         });
+      } else if (msg.type === 'cloud_save' && msg.login && msg.pass && msg.account) {
+        const key = String(msg.login).trim().toLowerCase();
+        const existing = cloudAccounts.get(key);
+        if (!existing || existing.pass === msg.pass) {
+          cloudAccounts.set(key, { pass: msg.pass, account: msg.account });
+          ws.send(JSON.stringify({ type: 'cloud_saved', ok: true }));
+        }
+      } else if (msg.type === 'cloud_load' && msg.login && msg.pass) {
+        const key = String(msg.login).trim().toLowerCase();
+        const existing = cloudAccounts.get(key);
+        if (!existing) {
+          ws.send(JSON.stringify({ type: 'cloud_loaded', ok: false, reason: 'Аккаунт не найден в облаке' }));
+        } else if (existing.pass !== msg.pass) {
+          ws.send(JSON.stringify({ type: 'cloud_loaded', ok: false, reason: 'Неверный пароль!' }));
+        } else {
+          ws.send(JSON.stringify({ type: 'cloud_loaded', ok: true, account: existing.account }));
+        }
       }
     } catch (e) {}
   });
