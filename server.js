@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const WebSocket = require('ws');
 
-const GAME_FILE = 'игра мультиплеер сервер.html';
+const GAME_FILE = 'Игра мультиплеер сервер.html';
 
 const server = http.createServer((req, res) => {
   const filePath = path.join(__dirname, GAME_FILE);
