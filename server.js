@@ -3,14 +3,18 @@ const fs = require('fs');
 const path = require('path');
 const WebSocket = require('ws');
 
-const GAME_FILE = 'Игра мультиплеер сервер.html';
-
 const server = http.createServer((req, res) => {
-  const filePath = path.join(__dirname, GAME_FILE);
-  fs.readFile(filePath, (err, data) => {
+  const files = fs.readdirSync(__dirname);
+  const htmlFile = files.find(f => f.endsWith('.html'));
+  if (!htmlFile) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('HTML file not found');
+    return;
+  }
+  fs.readFile(path.join(__dirname, htmlFile), (err, data) => {
     if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Файл игры не найден: ' + GAME_FILE);
+      res.writeHead(500);
+      res.end('Error reading file');
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -32,18 +36,9 @@ function broadcast(obj) {
 wss.on('connection', (ws) => {
   const id = 'p_' + (nextId++);
   players.set(id, {
-    id,
-    x: 2400,
-    y: 2400,
-    angle: 0,
-    hp: 1000,
-    maxHp: 1000,
-    name: 'Игрок ' + id,
-    title: '',
-    skin: 'default',
-    cloak: '#8b2a2a',
-    weapon: 'sword',
-    pvp: true
+    id, x: 2400, y: 2400, angle: 0, hp: 1000, maxHp: 1000,
+    name: 'Player ' + id, title: '', skin: 'default',
+    cloak: '#8b2a2a', weapon: 'sword', pvp: true
   });
 
   ws.send(JSON.stringify({ type: 'init', id }));
@@ -57,15 +52,12 @@ wss.on('connection', (ws) => {
         broadcast({ type: 'take_pvp', targetId: msg.targetId, dmg: msg.dmg, from: id });
       } else if (msg.type === 'chat') {
         const text = String(msg.text || '').slice(0, 120).trim();
-        if (text) broadcast({ type: 'chat_msg', from: id, name: msg.name || 'Игрок', text });
+        if (text) broadcast({ type: 'chat_msg', from: id, name: msg.name || 'Player', text });
       } else if (msg.type === 'trade_send') {
         broadcast({
           type: 'trade_receive',
-          fromId: id,
-          fromName: msg.fromName,
-          targetId: msg.targetId,
-          gold: msg.gold || 0,
-          item: msg.item || null
+          fromId: id, fromName: msg.fromName, targetId: msg.targetId,
+          gold: msg.gold || 0, item: msg.item || null
         });
       }
     } catch (e) {}
@@ -79,4 +71,4 @@ setInterval(() => {
 }, 40);
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log('Сервер Shadow Realm запущен на порту ' + PORT));
+server.listen(PORT, () => console.log('Server running on port ' + PORT));
