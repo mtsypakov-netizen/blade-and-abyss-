@@ -15897,6 +15897,139 @@ server.listen(3000, () => console.log('Сервер Shadow Realm (Чат + Тр�
   };
 })();
 </script>
+<script>
+(function() {
+  'use strict';
+
+  function inCitySafe(x, y) {
+    return x >= 2140 && x <= 2660 && y >= 2140 && y <= 2660;
+  }
+
+  // 1. Попадание твоей магии (снарядов) по другим игрокам в открытом PvP
+  const _origProjPvp = Projectile.prototype.update;
+  Projectile.prototype.update = function(dt) {
+    if (!this.dead && this.owner === 'player' && window.MP && window.MP.connected && window.MP.peers) {
+      const pvpOn = !window.PVP_MODE || window.PVP_MODE.enabled !== false;
+      if (pvpOn && !inCitySafe(this.x, this.y)) {
+        const self = this;
+        window.MP.peers.forEach(function(peer) {
+          if (self.dead || peer.pvp === false || inCitySafe(peer.x, peer.y)) return;
+          if (Math.hypot(self.x - peer.x, self.y - peer.y) < 28) {
+            self.dead = true;
+            if (window.PVP_MODE) window.PVP_MODE.combatTimer = 8;
+            const dmg = Math.max(35, Math.floor((self.damage || 100) * 0.4));
+            window.MP.ws.send(JSON.stringify({ type: 'pvp_hit', targetId: peer.id, dmg: dmg }));
+            Game.addDamageNumber(peer.x, peer.y - 28, dmg, '#c85aff', true);
+          }
+        });
+      }
+    }
+    _origProjPvp.call(this, dt);
+  };
+
+  // 2. Переносим чёрное пламя Смерти строго ПОД персонажа (позади модели, чтобы не закрывало героя)
+  const _origRenFixLayer = Game.render.bind(Game);
+  Game.render = function() {
+    _origRenFixLayer();
+    const ctx = this.ctx, w = this.width || 800, h = this.height || 600;
+    const cx = this.camera.x || 0, cy = this.camera.y || 0;
+
+    // Если активна форма Смерти — повторно прорисовываем сам силуэт игрока поверх пламени
+    if (this.player && Game.account) {
+      const hasDeath = (Game.account.rebirths || 0) >= 6 || Game.account.deathAura || String(Game.account.customTitle || '').includes('СМЕРТЬ');
+      if (hasDeath) {
+        this.player.render(ctx, this.player.x - cx + w / 2, this.player.y - cy + h / 2);
+      }
+    }
+  };
+})();
+</script>
+<script>
+(function() {
+  'use strict';
+
+  function getAccCreds() {
+    if (!Game.account) return null;
+    const login = Game.account.name || Game.account.login || Game.account.username;
+    const pass = Game.account.password || Game.account.pass || '1234';
+    return login ? { login: login, pass: pass } : null;
+  }
+
+  // 1. Автосохранение аккаунта в облако каждые 10 секунд
+  setInterval(function() {
+    if (!window.MP || !window.MP.connected || !window.MP.ws || !Game.account) return;
+    const creds = getAccCreds();
+    if (!creds) return;
+    window.MP.ws.send(JSON.stringify({
+      type: 'cloud_save',
+      login: creds.login,
+      pass: creds.pass,
+      account: Game.account
+    }));
+  }, 10000);
+
+  // 2. Клавиша [K] — Облачный вход / Синхронизация аккаунта в другом браузере или на телефоне
+  window.addEventListener('keydown', function(e) {
+    if (e.code !== 'KeyK' || !Game.running || Game.paused) return;
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+
+    const mode = prompt(
+      '☁ ОБЛАЧНЫЙ АККАУНТ (Перенос между браузерами и ПК/Телефоном):\n\n' +
+      '1 — Сохранить текущий аккаунт в облако сейчас\n' +
+      '2 — Загрузить свой аккаунт из облака по нику и паролю', '2'
+    );
+
+    if (mode === '1') {
+      const creds = getAccCreds();
+      if (!creds || !window.MP || !window.MP.connected) {
+        Game.notify('❌ Нет подключения к серверу!', '');
+        return;
+      }
+      const p = prompt('Задайте пароль для облачного аккаунта "' + creds.login + '":', creds.pass);
+      if (!p) return;
+      Game.account.password = p;
+      window.MP.ws.send(JSON.stringify({ type: 'cloud_save', login: creds.login, pass: p, account: Game.account }));
+      Game.notify('☁ Аккаунт "' + creds.login + '" сохранён в облако!', 'legendary');
+    } else if (mode === '2') {
+      const login = prompt('Введите ваш ник (логин):', '');
+      if (!login) return;
+      const pass = prompt('Введите пароль от аккаунта "' + login + '":', '');
+      if (!pass) return;
+      if (window.MP && window.MP.connected) {
+        window.MP.ws.send(JSON.stringify({ type: 'cloud_load', login: login.trim(), pass: pass }));
+      }
+    }
+  });
+
+  // 3. Обработка ответа сервера при загрузке облачного аккаунта
+  setInterval(function() {
+    if (!window.MP || !window.MP.ws || window.MP.ws._cloudHooked) return;
+    window.MP.ws._cloudHooked = true;
+    const _origOnMsg = window.MP.ws.onmessage;
+    window.MP.ws.onmessage = function(ev) {
+      if (typeof _origOnMsg === 'function') _origOnMsg(ev);
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'cloud_loaded') {
+          if (!msg.ok) {
+            Game.notify('❌ ' + (msg.reason || 'Ошибка загрузки'), '');
+            return;
+          }
+          Game.account = msg.account;
+          if (typeof Storage !== 'undefined' && Storage.updateAccount) Storage.updateAccount(Game.account);
+          if (Game.player) {
+            Game.player.level = Game.account.level || 1;
+            Game.player._appliedSkin = null;
+            if (typeof Game.player.recalcStats === 'function') Game.player.recalcStats();
+          }
+          if (typeof UI !== 'undefined' && UI.updateAll) UI.updateAll();
+          Game.notify('☁ Аккаунт "' + (Game.account.name || Game.account.username) + '" успешно загружен!', 'legendary');
+        }
+      } catch (e) {}
+    };
+  }, 500);
+})();
+</script>
 
 </body>
 
