@@ -15439,6 +15439,152 @@ server.listen(3000, () => console.log('Сервер Shadow Realm (Чат + Тр�
   setInterval(syncAccountNick, 1000);
 })();
 </script>
+<script>
+(function() {
+  'use strict';
+
+  window.MP = { connected: false, myId: null, peers: new Map(), ws: null, status: 'Подключение...' };
+
+  function startMP() {
+    if (window.MP.ws && (window.MP.ws.readyState === WebSocket.OPEN || window.MP.ws.readyState === WebSocket.CONNECTING)) return;
+
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const url = location.host ? (proto + location.host) : 'ws://localhost:3000';
+
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      window.MP.status = 'Ошибка WS';
+      return;
+    }
+
+    window.MP.ws = ws;
+
+    ws.onopen = function() {
+      window.MP.connected = true;
+      window.MP.status = 'Онлайн';
+    };
+
+    ws.onmessage = function(ev) {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'init') {
+          window.MP.myId = msg.id;
+        } else if (msg.type === 'world' && Array.isArray(msg.players)) {
+          const activeIds = new Set();
+          for (let i = 0; i < msg.players.length; i++) {
+            const pl = msg.players[i];
+            if (!pl.id || pl.id === window.MP.myId) continue;
+            activeIds.add(pl.id);
+            window.MP.peers.set(pl.id, pl);
+          }
+          window.MP.peers.forEach(function(_, id) {
+            if (!activeIds.has(id)) window.MP.peers.delete(id);
+          });
+        } else if (msg.type === 'take_pvp' && msg.targetId === window.MP.myId && Game.player) {
+          const inCity = Game.player.x >= 2140 && Game.player.x <= 2660 && Game.player.y >= 2140 && Game.player.y <= 2660;
+          const pvpOn = !window.PVP_MODE || window.PVP_MODE.enabled !== false;
+          if (!inCity && pvpOn) {
+            Game.player.takeDamage(msg.dmg || 50);
+            Game.addDamageNumber(Game.player.x, Game.player.y - 25, msg.dmg || 50, '#ff4d4d', true);
+          }
+        }
+      } catch (e) {}
+    };
+
+    ws.onerror = function() {
+      window.MP.status = 'Сбой сети';
+    };
+
+    ws.onclose = function() {
+      window.MP.connected = false;
+      window.MP.status = 'Переподключение...';
+      window.MP.peers.clear();
+    };
+  }
+
+  setInterval(startMP, 2000);
+  startMP();
+
+  // Отправка координат каждые 50 мс
+  setInterval(function() {
+    if (!window.MP.ws || window.MP.ws.readyState !== WebSocket.OPEN || !Game.player) return;
+    const p = Game.player, acc = Game.account || {}, eq = acc.equipped || {};
+    const myNick = acc.name || acc.login || acc.username || 'Игрок';
+
+    window.MP.ws.send(JSON.stringify({
+      type: 'state',
+      data: {
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        angle: Number((p.angle || 0).toFixed(2)),
+        hp: Math.round(p.hp || 100),
+        maxHp: Math.round(p.maxHp || 100),
+        name: myNick,
+        title: acc.customTitle || '',
+        skin: acc.activeSkin || 'default',
+        cloak: acc.cloakColor || '#8b2a2a',
+        weapon: (eq.weapon && eq.weapon.subtype) || 'sword',
+        pvp: !window.PVP_MODE || window.PVP_MODE.enabled !== false
+      }
+    }));
+  }, 50);
+
+  // Отрисовка других игроков и точного статуса подключения
+  const _origRenOnline = Game.render.bind(Game);
+  Game.render = function() {
+    _origRenOnline();
+    const ctx = this.ctx, w = this.width || 800, h = this.height || 600;
+    const cx = this.camera.x || 0, cy = this.camera.y || 0;
+
+    ctx.save();
+    window.MP.peers.forEach(function(peer) {
+      const sx = peer.x - cx + w / 2;
+      const sy = peer.y - cy + h / 2;
+      if (sx < -150 || sx > w + 150 || sy < -150 || sy > h + 150) return;
+
+      // Тень
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 16, 18, 6, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Плащ
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate((peer.angle || 0) + Math.PI);
+      ctx.fillStyle = peer.skin === 'shogun' ? '#c41616' : (peer.skin === 'paladin' ? '#f5f7fa' : (peer.cloak || '#8b2a2a'));
+      ctx.beginPath(); ctx.moveTo(-4, -12); ctx.lineTo(-30, -16); ctx.lineTo(-34, 0); ctx.lineTo(-30, 16); ctx.lineTo(-4, 12); ctx.closePath(); ctx.fill();
+      ctx.restore();
+
+      // Тело
+      ctx.fillStyle = peer.skin === 'shogun' ? '#240b0e' : (peer.skin === 'paladin' ? '#dbe4f0' : (peer.skin === 'archmage' ? '#240046' : '#3b3e4a'));
+      ctx.beginPath(); ctx.arc(sx, sy, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#f0d890'; ctx.lineWidth = 2; ctx.stroke();
+
+      // Полоска HP и ник
+      ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(sx - 34, sy - 34, 68, 5);
+      ctx.fillStyle = '#4ad94a'; ctx.fillRect(sx - 33, sy - 33, 66 * Math.max(0, Math.min(1, (peer.hp || 100) / (peer.maxHp || 100))), 3);
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 11px Georgia';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(peer.name || 'Игрок', sx, sy - 40);
+
+      if (peer.title) {
+        ctx.fillStyle = String(peer.title).includes('РАЗРАБОТЧИК') ? '#ffd84d' : '#d066ff';
+        ctx.fillText('[' + peer.title + ']', sx, sy - 54);
+      }
+    });
+
+    // Статус сети в правом верхнем углу
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 12px Georgia';
+    ctx.fillStyle = window.MP.connected ? '#4ad94a' : '#ffcc44';
+    ctx.fillText(window.MP.connected ? ('🌐 Онлайн: ' + (window.MP.peers.size + 1)) : ('🌐 ' + window.MP.status), w - 16, 22);
+    ctx.restore();
+  };
+})();
+</script>
 
 </body>
 
